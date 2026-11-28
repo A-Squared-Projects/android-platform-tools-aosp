@@ -48,7 +48,12 @@ INC="$DEST/android-tools-aosp-patches.inc"
 
 mapfile -t PATCHES < <(grep -v -e '^#' -e '^$' aosp-patches/series)
 for p in "${PATCHES[@]}"; do
-  grep -q '^Upstream-Status:' "aosp-patches/$p" || { echo "$0: $p has no Upstream-Status" >&2; exit 1; }
+  status=$(grep -m 1 '^Upstream-Status:' "aosp-patches/$p") || { echo "$0: $p has no Upstream-Status" >&2; exit 1; }
+  # Only the patches inherited from Debian come without our sign-off
+  case "$status" in
+  *"inherited from Debian"*) ;;
+  *) grep -q '^Signed-off-by: ' "aosp-patches/$p" || { echo "$0: $p has no Signed-off-by" >&2; exit 1; } ;;
+  esac
 done
 
 rm -rf "$FILES/build" "$FILES/aosp-patches"

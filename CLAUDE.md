@@ -28,7 +28,11 @@ it fetches the AOSP projects itself. See README.md for the layout.
 - Patch headers: `From:`/`Date:`/`Subject:` (git format-patch style), a
   description saying why, then `Upstream-Status:` (required; the export
   refuses patches without it), `AI-Generated: <model>` when AI-written, and
-  `Signed-off-by: Alex Kiernan <alex.kiernan@gmail.com>`.
+  `Signed-off-by: Alex Kiernan <alex.kiernan@gmail.com>` (the export refuses
+  a patch without it too, except those inherited from Debian). Commits carry
+  the same two trailers. Alex adds the sign-off himself, never an AI: an
+  AI-written patch or commit waits for it before anything is pushed, so say
+  which ones need it.
 - `build/` is ours (MIT, `build/COPYING`); new files there get an
   `SPDX-License-Identifier: MIT` header.
 - `scripts/aosp-projects` lists the projects the build uses (plus
