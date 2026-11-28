@@ -29,3 +29,4 @@ adbd-usb-drop-property-monitor.patch
 0032-adbd-build-against-kernel-headers-older-than-4.13.patch
 0033-adbd-build-against-kernel-headers-older-than-5.6.patch
 0034-adbd-rename-the-FunctionFS-strings-table.patch
+0035-adb-keep-adb-s-VLOG-when-abseil-defines-its-own.patch
