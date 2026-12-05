@@ -148,6 +148,11 @@ LDFLAGS += \
   -Wl,--export-dynamic-symbol='__system_property_*' \
   -Wl,--export-dynamic-symbol=__android_log_is_debuggable \
 
+# Android API-level checks (daemon/auth.cpp's send_message_to_framework())
+# are clang's __builtin_available(android N, *), which off Android is true
+# through the "*"; GCC has no such builtin, so supply the same answer.
+CPPFLAGS += -D'__builtin_available(...)=1'
+
 ifeq ($(HAVE_SYSTEMD),1)
 LDFLAGS += -lsystemd
 CPPFLAGS += -DHAVE_SYSTEMD
