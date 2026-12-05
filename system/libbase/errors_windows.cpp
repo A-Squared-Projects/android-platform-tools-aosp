@@ -40,17 +40,17 @@ std::string SystemErrorCodeToString(int int_error_code) {
   DWORD len = FormatMessageW(flags, nullptr, error_code, 0, msgbuf,
                              kErrorMessageBufferSize, nullptr);
   if (len == 0) {
-    return android::base::StringPrintf(
-        "Error %lu while retrieving message for error %lu", GetLastError(),
-        error_code);
+    return android::base::StrCat(
+        "Error ", std::to_string(GetLastError()), " while retrieving message for error ",
+        std::to_string(error_code));
   }
 
   // Convert UTF-16 to UTF-8.
   std::string msg;
   if (!android::base::WideToUTF8(msgbuf, &msg)) {
-    return android::base::StringPrintf(
-        "Error %lu while converting message for error %lu from UTF-16 to UTF-8",
-        GetLastError(), error_code);
+    return android::base::StrCat(
+        "Error ", std::to_string(GetLastError()), " while converting message for error ",
+        std::to_string(error_code), " from UTF-16 to UTF-8");
   }
 
   // Messages returned by the system end with line breaks.

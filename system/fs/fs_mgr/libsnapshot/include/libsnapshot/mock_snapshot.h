@@ -35,10 +35,6 @@ class MockSnapshotManager : public ISnapshotManager {
     MOCK_METHOD(bool, UpdateUsesSnapuserd, (), (override));
     MOCK_METHOD(Return, CreateUpdateSnapshots,
                 (const chromeos_update_engine::DeltaArchiveManifest& manifest), (override));
-    MOCK_METHOD(bool, MapUpdateSnapshot,
-                (const android::fs_mgr::CreateLogicalPartitionParams& params,
-                 std::string* snapshot_path),
-                (override));
     MOCK_METHOD(std::unique_ptr<ICowWriter>, OpenSnapshotWriter,
                 (const android::fs_mgr::CreateLogicalPartitionParams& params,
                  std::optional<uint64_t>),
@@ -60,6 +56,7 @@ class MockSnapshotManager : public ISnapshotManager {
     MOCK_METHOD(bool, IsCancelUpdateSafe, (), (override));
     MOCK_METHOD(SnapshotMergeReport, ReadMergeReport, (), (override));
     MOCK_METHOD(bool, WriteMergeReport, (const SnapshotMergeReport&), (override));
+    MOCK_METHOD(bool, DeleteMergeReport, (), (override));
 };
 
 }  // namespace android::snapshot

@@ -43,6 +43,10 @@
 #include "snapuserd_core.h"
 #include "testing/dm_user_harness.h"
 #include "testing/host_harness.h"
+#include <libsnapshot/capabilities.h>
+#if __ANDROID__
+#include "testing/ublk_harness.h"
+#endif
 #include "utility.h"
 
 namespace android {
@@ -83,8 +87,6 @@ class SnapuserdTestBase : public ::testing::TestWithParam<TestParam> {
 
     unique_fd GetCowFd() { return unique_fd{dup(cow_system_->fd)}; }
 
-    bool ShouldSkipSetUp();
-
     std::unique_ptr<ITestHarness> harness_;
     size_t size_ = 10_MiB;
     int total_base_size_ = 0;
@@ -100,24 +102,15 @@ class SnapuserdTestBase : public ::testing::TestWithParam<TestParam> {
 };
 
 void SnapuserdTestBase::SetUp() {
-    if (ShouldSkipSetUp()) {
-        GTEST_SKIP() << "snapuserd not supported on this device";
-    }
-
 #if __ANDROID__
-    harness_ = std::make_unique<DmUserTestHarness>();
+    if (GetParam().ublk) {
+        harness_ = std::make_unique<UblkTestHarness>();
+    } else {
+        harness_ = std::make_unique<DmUserTestHarness>();
+    }
 #else
     harness_ = std::make_unique<HostTestHarness>();
 #endif
-}
-
-bool SnapuserdTestBase::ShouldSkipSetUp() {
-#ifdef __ANDROID__
-    if (!android::snapshot::CanUseUserspaceSnapshots()) {
-        return true;
-    }
-#endif
-    return false;
 }
 
 void SnapuserdTestBase::TearDown() {
@@ -151,7 +144,7 @@ std::unique_ptr<ICowWriter> SnapuserdTestBase::CreateCowDeviceInternal() {
     cow_system_ = std::make_unique<TemporaryFile>(path);
 
     CowOptions options;
-    options.compression = "gz";
+    options.compression = "lz4";
 
     return CreateCowWriter(2, options, GetCowFd());
 }
@@ -318,9 +311,6 @@ class SnapuserdTest : public SnapuserdTestBase {
 };
 
 void SnapuserdTest::SetUp() {
-    if (ShouldSkipSetUp()) {
-        GTEST_SKIP() << "snapuserd not supported on this device";
-    }
     ASSERT_NO_FATAL_FAILURE(SnapuserdTestBase::SetUp());
     handlers_ = std::make_unique<SnapshotHandlerManager>();
 }
@@ -762,6 +752,9 @@ void SnapuserdTest::CreateUserDevice() {
 
 void SnapuserdTest::InitDaemon() {
     ASSERT_TRUE(handlers_->StartHandler(system_device_ctrl_name_));
+    if (GetParam().ublk) {
+        ASSERT_TRUE(harness_->GetBlockServerFactory()->StartDevice(system_device_ctrl_name_));
+    }
 }
 
 void SnapuserdTest::CheckMergeCompletion() {
@@ -1231,9 +1224,6 @@ void SnapuserdVariableBlockSizeTest::ReadSnapshotWithVariableBlockSize() {
 }
 
 void SnapuserdVariableBlockSizeTest::SetUp() {
-    if (ShouldSkipSetUp()) {
-        GTEST_SKIP() << "snapuserd not supported on this device";
-    }
     ASSERT_NO_FATAL_FAILURE(SnapuserdTest::SetUp());
 }
 
@@ -1305,9 +1295,6 @@ void HandlerTest::InitializeDevice() {
 }
 
 void HandlerTest::SetUp() {
-    if (ShouldSkipSetUp()) {
-        GTEST_SKIP() << "snapuserd not supported on this device";
-    }
     ASSERT_NO_FATAL_FAILURE(SnapuserdTestBase::SetUp());
     ASSERT_NO_FATAL_FAILURE(CreateBaseDevice());
     ASSERT_NO_FATAL_FAILURE(SetUpV2Cow());
@@ -1315,9 +1302,6 @@ void HandlerTest::SetUp() {
 }
 
 void HandlerTest::TearDown() {
-    if (ShouldSkipSetUp()) {
-        return;
-    }
     ASSERT_TRUE(factory_.DeleteQueue(system_device_ctrl_name_));
     ASSERT_TRUE(handler_thread_.get());
     SnapuserdTestBase::TearDown();
@@ -1393,9 +1377,6 @@ class HandlerTestV3 : public HandlerTest {
 };
 
 void HandlerTestV3::SetUp() {
-    if (ShouldSkipSetUp()) {
-        GTEST_SKIP() << "snapuserd not supported on this device";
-    }
     ASSERT_NO_FATAL_FAILURE(SnapuserdTestBase::SetUp());
     ASSERT_NO_FATAL_FAILURE(CreateBaseDevice());
     ASSERT_NO_FATAL_FAILURE(SetUpV3Cow());
@@ -1542,19 +1523,28 @@ std::vector<bool> GetIoUringConfigs() {
 std::vector<TestParam> GetTestConfigs() {
     std::vector<TestParam> testParams;
     std::vector<bool> uring_configs = GetIoUringConfigs();
+    bool use_ublk = false;
+#if __ANDROID__
+    use_ublk = android::snapshot::IsUblkEnabled();
+#endif
+    std::vector<bool> ublk_configs = {use_ublk};
 
-    for (bool config : uring_configs) {
-        TestParam param;
-        param.io_uring = config;
-        param.o_direct = false;
-        testParams.push_back(std::move(param));
-    }
+    for (bool ublk : ublk_configs) {
+        for (bool config : uring_configs) {
+            TestParam param{};
+            param.io_uring = config;
+            param.o_direct = false;
+            param.ublk = ublk;
+            testParams.push_back(std::move(param));
+        }
 
-    for (bool config : uring_configs) {
-        TestParam param;
-        param.io_uring = config;
-        param.o_direct = true;
-        testParams.push_back(std::move(param));
+        for (bool config : uring_configs) {
+            TestParam param{};
+            param.io_uring = config;
+            param.o_direct = true;
+            param.ublk = ublk;
+            testParams.push_back(std::move(param));
+        }
     }
     return testParams;
 }
@@ -1563,23 +1553,30 @@ std::vector<TestParam> GetVariableBlockTestConfigs() {
     std::vector<TestParam> testParams;
 
     std::vector<int> block_sizes = {4096, 8192, 16384, 32768, 65536, 131072};
-    std::vector<std::string> compression_algo = {"none", "lz4", "zstd", "gz"};
+    std::vector<std::string> compression_algo = {"none", "lz4", "zstd"};
     std::vector<int> threads = {1, 2};
     std::vector<bool> uring_configs = GetIoUringConfigs();
+    bool use_ublk = false;
+#if __ANDROID__
+    use_ublk = android::snapshot::IsUblkEnabled();
+#endif
+    std::vector<bool> ublk_configs = {use_ublk};
 
-    // This should test 96 combination and validates the I/O path
-    for (auto block : block_sizes) {
-        for (auto compression : compression_algo) {
-            for (auto thread : threads) {
-                for (auto io_uring : uring_configs) {
-                    TestParam param;
-                    param.block_size = block;
-                    param.compression = compression;
-                    param.num_threads = thread;
-                    param.io_uring = io_uring;
-                    param.o_direct = false;
-                    param.cow_op_merge_size = 0;
-                    testParams.push_back(std::move(param));
+    for (bool ublk : ublk_configs) {
+        for (auto block : block_sizes) {
+            for (auto compression : compression_algo) {
+                for (auto thread : threads) {
+                    for (auto io_uring : uring_configs) {
+                        TestParam param{};
+                        param.block_size = block;
+                        param.compression = compression;
+                        param.num_threads = thread;
+                        param.io_uring = io_uring;
+                        param.o_direct = false;
+                        param.cow_op_merge_size = 0;
+                        param.ublk = ublk;
+                        testParams.push_back(std::move(param));
+                    }
                 }
             }
         }
@@ -1593,6 +1590,21 @@ INSTANTIATE_TEST_SUITE_P(Io, SnapuserdVariableBlockSizeTest,
 INSTANTIATE_TEST_SUITE_P(Io, HandlerTestV3, ::testing::ValuesIn(GetVariableBlockTestConfigs()));
 INSTANTIATE_TEST_SUITE_P(Io, SnapuserdTest, ::testing::ValuesIn(GetTestConfigs()));
 INSTANTIATE_TEST_SUITE_P(Io, HandlerTest, ::testing::ValuesIn(GetTestConfigs()));
+
+TEST(SnapuserdUtilTest, AdjustWorkerCountForCpu) {
+    // Case 1: sysconf failed (cpus <= 0) -> should default to 1
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, 0), 1);
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, -1), 1);
+
+    // Case 2: CPU count is low -> should cap to cpu count
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, 3), 3);
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, 2), 2);
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, 1), 1);
+
+    // Case 3: CPU count is healthy -> should use configured workers
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, 4), 4);
+    EXPECT_EQ(AdjustWorkerCountForCpu(4, 8), 4);
+}
 
 }  // namespace snapshot
 }  // namespace android

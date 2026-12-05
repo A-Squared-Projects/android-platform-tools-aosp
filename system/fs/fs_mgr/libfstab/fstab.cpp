@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -131,14 +132,24 @@ void ParseMountFlags(const std::string& flags, FstabEntry* entry) {
             fs_options.append(flag);
 
             if (auto equal_sign = flag.find('='); equal_sign != std::string::npos) {
+                const auto flag_name = flag.substr(0, equal_sign);
                 const auto arg = flag.substr(equal_sign + 1);
-                if (entry->fs_type == "f2fs" && StartsWith(flag, "reserve_root=")) {
+                if (entry->fs_type == "f2fs" &&
+                    (flag_name == "reserve_root" || flag_name == "reserve_node")) {
                     off64_t size_in_4k_blocks;
+                    off64_t size_in_bytes = 0;
+                    off64_t new_reserved_size = 0;
                     if (!ParseInt(arg, &size_in_4k_blocks, static_cast<off64_t>(0),
                                   std::numeric_limits<off64_t>::max() >> 12)) {
-                        LWARNING << "Warning: reserve_root= flag malformed: " << arg;
+                        LWARNING << "Warning: " << flag_name << "= flag malformed: " << arg;
+                    } else if (__builtin_mul_overflow(size_in_4k_blocks, 4096, &size_in_bytes)) {
+                        LERROR << "Integer overflow: cannot be converted to byte count: " << flag;
+                    } else if (__builtin_add_overflow(entry->reserved_size, size_in_bytes,
+                                                      &new_reserved_size)) {
+                        LERROR << "Integer overflow: calculating reserved_size: "
+                               << entry->reserved_size << " + " << size_in_bytes;
                     } else {
-                        entry->reserved_size = size_in_4k_blocks << 12;
+                        entry->reserved_size = new_reserved_size;
                     }
                 } else if (StartsWith(flag, "lowerdir=")) {
                     entry->lowerdir = arg;
@@ -676,7 +687,8 @@ bool ReadFstabFromFile(const std::string& path, Fstab* fstab) {
         return false;
     }
     if (path != kProcMountsPath && !InRecovery()) {
-        if (!access(android::gsi::kGsiBootedIndicatorFile, F_OK)) {
+        struct stat s;
+        if (lstat(android::gsi::kGsiBootedIndicatorFile, &s) == 0 && S_ISREG(s.st_mode)) {
             std::string dsu_slot;
             if (!android::gsi::GetActiveDsu(&dsu_slot)) {
                 PERROR << __FUNCTION__ << "(): failed to get active DSU slot";
@@ -688,8 +700,8 @@ bool ReadFstabFromFile(const std::string& path, Fstab* fstab) {
                 return false;
             }
             TransformFstabForDsu(fstab, dsu_slot, Split(lp_names, ","));
-        } else if (errno != ENOENT) {
-            PERROR << __FUNCTION__ << "(): failed to access() DSU booted indicator";
+        } else if (errno != ENOENT && errno != ENOTDIR) {
+            PERROR << __FUNCTION__ << "(): failed to lstat() DSU booted indicator";
             return false;
         }
 

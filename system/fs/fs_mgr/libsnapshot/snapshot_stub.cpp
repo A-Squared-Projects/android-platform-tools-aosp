@@ -62,10 +62,6 @@ Return SnapshotManagerStub::CreateUpdateSnapshots(const DeltaArchiveManifest&) {
     return Return::Error();
 }
 
-bool SnapshotManagerStub::MapUpdateSnapshot(const CreateLogicalPartitionParams&, std::string*) {
-    LOG(ERROR) << __FUNCTION__ << " should never be called.";
-    return false;
-}
 
 bool SnapshotManagerStub::UnmapUpdateSnapshot(const std::string&) {
     LOG(ERROR) << __FUNCTION__ << " should never be called.";
@@ -146,6 +142,11 @@ SnapshotMergeReport SnapshotManagerStub::ReadMergeReport() {
 }
 
 bool SnapshotManagerStub::WriteMergeReport(const SnapshotMergeReport&) {
+    LOG(ERROR) << __FUNCTION__ << " should never be called.";
+    return false;
+}
+
+bool SnapshotManagerStub::DeleteMergeReport() {
     LOG(ERROR) << __FUNCTION__ << " should never be called.";
     return false;
 }

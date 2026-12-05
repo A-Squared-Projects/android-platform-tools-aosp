@@ -290,6 +290,10 @@ class MetadataBuilder {
     // Find a partition by name. If no partition is found, nullptr is returned.
     Partition* FindPartition(std::string_view name) const;
 
+    // Rename a partition. If a partition with the given new name already exists,
+    // false is returned.
+    bool RenamePartition(Partition* partition, std::string_view new_name);
+
     // Find a group by name. If no group is found, nullptr is returned.
     PartitionGroup* FindGroup(std::string_view name) const;
 
@@ -357,6 +361,13 @@ class MetadataBuilder {
 
     // Return true if a block device is found, else false.
     bool HasBlockDevice(const std::string& partition_name) const;
+
+    // Add a new block device. If the block device already exists, false is
+    // returned.
+    //
+    // If first_logical_sector is 0, it will be automatically calculated based
+    // on alignment.
+    bool AddBlockDevice(const std::string& partition_name, uint64_t size);
 
     // Return the name of the block device at |index|.
     std::string GetBlockDevicePartitionName(uint64_t index) const;

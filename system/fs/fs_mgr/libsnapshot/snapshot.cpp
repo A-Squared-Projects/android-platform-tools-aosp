@@ -86,6 +86,7 @@ static constexpr char kBootSnapshotsWithoutSlotSwitch[] =
         "/metadata/ota/snapshot-boot-without-slot-switch";
 static constexpr char kBootIndicatorPath[] = "/metadata/ota/snapshot-boot";
 static constexpr char kRollbackIndicatorPath[] = "/metadata/ota/rollback-indicator";
+static constexpr char kGlobalMergeReportPath[] = "/metadata/ota/merge_stats";
 static constexpr auto kUpdateStateCheckInterval = 2s;
 
 /*
@@ -139,33 +140,6 @@ SnapshotManager::SnapshotManager(IDeviceInfo* device)
 
 static std::string GetCowName(const std::string& snapshot_name) {
     return snapshot_name + "-cow";
-}
-
-SnapshotManager::SnapshotDriver SnapshotManager::GetSnapshotDriver(LockedFile* lock) {
-    if (UpdateUsesUblk(lock)) {
-        return SnapshotManager::SnapshotDriver::UBLK;
-    } else {
-        return SnapshotManager::SnapshotDriver::DM_USER;
-    }
-}
-
-static std::string GetSnapshotCowName(const std::string& snapshot_name,
-                                      SnapshotManager::SnapshotDriver driver) {
-    // dm-user block device will act as a snapshot device. We identify it with
-    // the same partition name so that when partitions can be mounted off
-    // dm-user.
-
-    switch (driver) {
-        case SnapshotManager::SnapshotDriver::DM_USER:
-        case SnapshotManager::SnapshotDriver::UBLK: {
-            return snapshot_name;
-        }
-
-        default: {
-            LOG(ERROR) << "Invalid snapshot driver";
-            return "";
-        }
-    }
 }
 
 static std::string GetCowImageDeviceName(const std::string& snapshot_name) {
@@ -324,6 +298,12 @@ SnapshotManager::Slot SnapshotManager::GetCurrentSlot() {
     if (contents.empty()) {
         return Slot::Unknown;
     }
+    if (contents != device_->GetSlotSuffix() && contents != device_->GetOtherSlotSuffix()) {
+        LOG(ERROR) << "Invalid slot suffix in " << GetSnapshotBootIndicatorPath() << ": "
+                   << contents << " (expected " << device_->GetSlotSuffix() << " or "
+                   << device_->GetOtherSlotSuffix();
+        return Slot::Unknown;
+    }
     if (device_->GetSlotSuffix() == contents) {
         return Slot::Source;
     }
@@ -395,10 +375,6 @@ bool SnapshotManager::FinishedSnapshotWrites(bool wipe) {
         return false;
     }
 
-    if (!EnsureNoOverflowSnapshot(lock.get())) {
-        LOG(ERROR) << "Cannot ensure there are no overflow snapshots.";
-        return false;
-    }
 
     if (!UpdateForwardMergeIndicator(wipe)) {
         return false;
@@ -465,7 +441,7 @@ bool SnapshotManager::CreateSnapshot(LockedFile* lock, PartitionCowCreator* cow_
     status->set_state(SnapshotState::CREATED);
     status->set_sectors_allocated(0);
     status->set_metadata_sectors(0);
-    status->set_using_snapuserd(cow_creator->using_snapuserd);
+    status->set_using_snapuserd(true);
     status->set_compression_algorithm(cow_creator->compression_algorithm);
     status->set_compression_factor(cow_creator->compression_factor);
     status->set_read_ahead_size(cow_creator->read_ahead_size);
@@ -508,6 +484,30 @@ Return SnapshotManager::CreateCowImage(LockedFile* lock, const std::string& name
     std::string cow_image_name = GetCowImageDeviceName(name);
     int cow_flags = IImageManager::CREATE_IMAGE_DEFAULT;
     return Return(images_->CreateBackingImage(cow_image_name, status.cow_file_size(), cow_flags));
+}
+
+Return SnapshotManager::CreateCowImageWithTimeout(LockedFile* lock, const std::string& name) {
+    auto ret = CreateCowImage(lock, name);
+    if (ret.is_ok() || ret.error_code() != Return::ErrorCode::NO_SPACE) {
+        return ret;
+    }
+
+    LOG(WARNING) << "CreateCowImage failed with NO_SPACE, trying to clean up ramdumps...";
+
+    android::base::SetProperty("ota.need_space_cleanup", "true");
+
+    auto now = std::chrono::steady_clock::now();
+    auto deadline = now + 30s;
+    while (now < deadline) {
+        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        if (android::base::WaitForProperty("ota.need_space_cleanup", "false", remaining)) {
+            LOG(INFO) << "Ramdump cleanup completed, retrying CreateCowImage...";
+            return CreateCowImage(lock, name);
+        }
+        now = std::chrono::steady_clock::now();
+    }
+    LOG(ERROR) << "Timed out waiting for ramdump cleanup!";
+    return Return::Error();
 }
 
 static std::optional<std::string> GetUblkControlDevicePath(const std::string& ublkb_path) {
@@ -1005,9 +1005,7 @@ bool SnapshotManager::MapSourceDevice(LockedFile* lock, const std::string& name,
 
 bool SnapshotManager::UnmapSnapshot(LockedFile* lock, const std::string& name) {
     CHECK(lock);
-    auto snapshot_driver = GetSnapshotDriver(lock);
-    auto dm_user_name = GetSnapshotCowName(name, snapshot_driver);
-    auto state = dm_.GetState(dm_user_name);
+    auto state = dm_.GetState(name);
     if (state == DmDeviceState::INVALID) {
         return true;
     }
@@ -1033,25 +1031,25 @@ bool SnapshotManager::UnmapSnapshot(LockedFile* lock, const std::string& name) {
     // to unmap; hence, we can't be deleting the device
     // as the table would be mounted off partitions and will fail.
     if (snapshot_status.state() != SnapshotState::MERGE_COMPLETED) {
-        if (!DeleteDeviceIfExists(dm_user_name, 4000ms)) {
-            LOG(ERROR) << "Cannot unmap " << dm_user_name;
+        if (!DeleteDeviceIfExists(name, 4000ms)) {
+            LOG(ERROR) << "Cannot unmap " << name;
             return false;
         }
     }
 
     // Only tell snapuserd if the device is actually mapped
     if (is_mapped && EnsureSnapuserdConnected()) {
-        LOG(DEBUG) << "UnmapSnapshot: " << dm_user_name;
-        if (!snapuserd_client_->WaitForDeviceDelete(dm_user_name)) {
-            LOG(ERROR) << "Failed to wait for " << dm_user_name << " control device to delete";
+        LOG(DEBUG) << "UnmapSnapshot: " << name;
+        if (!snapuserd_client_->WaitForDeviceDelete(name)) {
+            LOG(ERROR) << "Failed to wait for " << name << " control device to delete";
             return false;
         }
     }
 
     // Ensure the control device is gone so we don't run into ABA problems.
     // This is only needed for DM_USER
-    if (snapshot_driver == SnapshotManager::SnapshotDriver::DM_USER) {
-        auto control_device = "/dev/dm-user/" + dm_user_name;
+    if (!UpdateUsesUblk(lock)) {
+        auto control_device = "/dev/dm-user/" + name;
         if (!android::fs_mgr::WaitForFileDeleted(control_device, 10s)) {
             LOG(ERROR) << "Timed out waiting for " << control_device << " to unlink";
             return false;
@@ -2034,6 +2032,11 @@ bool SnapshotManager::PerformInitTransition(InitTransition transition,
         if (worker_count != 0) {
             snapuserd_argv->emplace_back("-worker_count=" + std::to_string(worker_count));
         }
+        int32_t worker_thread_priority = GetUpdateWorkerThreadPriority(lock.get());
+        if (worker_thread_priority != 0) {
+            snapuserd_argv->emplace_back("-worker_thread_priority=" +
+                                         std::to_string(worker_thread_priority));
+        }
         uint32_t verify_block_size = GetVerificationBlockSize(lock.get());
         if (verify_block_size != 0) {
             snapuserd_argv->emplace_back("-verify_block_size=" + std::to_string(verify_block_size));
@@ -2051,21 +2054,18 @@ bool SnapshotManager::PerformInitTransition(InitTransition transition,
     size_t num_cows = 0;
     size_t ok_cows = 0;
     for (const auto& snapshot : snapshots) {
-        std::string user_cow_name = GetSnapshotCowName(snapshot, GetSnapshotDriver(lock.get()));
-
-        if (dm_.GetState(user_cow_name) == DmDeviceState::INVALID) {
+        if (dm_.GetState(snapshot) == DmDeviceState::INVALID) {
             continue;
         }
 
         DeviceMapper::TargetInfo target;
-        if (!GetSingleTarget(user_cow_name, TableQuery::Table, &target)) {
+        if (!GetSingleTarget(snapshot, TableQuery::Table, &target)) {
             continue;
         }
 
         auto target_type = DeviceMapper::GetTargetType(target.spec);
-        if (target_type != "user" &&
-            !(target_type == "linear" && IsParentUblkDevice(user_cow_name))) {
-            LOG(ERROR) << "Unexpected target type for " << user_cow_name << ": " << target_type;
+        if (target_type != "user" && !(target_type == "linear" && IsParentUblkDevice(snapshot))) {
+            LOG(ERROR) << "Unexpected target type for " << snapshot << ": " << target_type;
             continue;
         }
 
@@ -2077,7 +2077,7 @@ bool SnapshotManager::PerformInitTransition(InitTransition transition,
             continue;
         }
 
-        auto misc_name = user_cow_name;
+        auto misc_name = snapshot;
 
         std::string source_device_name;
         if (snapshot_status.old_partition_size() > 0) {
@@ -2120,10 +2120,10 @@ bool SnapshotManager::PerformInitTransition(InitTransition transition,
             continue;
         }
         // We need dm-user devices only if we are not using ublk
-        if (!UpdateUsesUblk()) {
+        if (!UpdateUsesUblk(lock.get())) {
             DmTable table;
             table.Emplace<DmTargetUser>(0, target.spec.length, misc_name);
-            if (!dm_.LoadTableAndActivate(user_cow_name, table)) {
+            if (!dm_.LoadTableAndActivate(snapshot, table)) {
                 LOG(ERROR) << "Unable to swap tables for " << misc_name;
                 continue;
             }
@@ -2147,7 +2147,7 @@ bool SnapshotManager::PerformInitTransition(InitTransition transition,
 
         CHECK(base_sectors <= target.spec.length);
         std::optional<std::string> snapshot_device_name_;
-        if (UpdateUsesUblk()) {
+        if (UpdateUsesUblk(lock.get())) {
             snapshot_device_name_ = GetVerifiedUblkPath(misc_name);
             if (!snapshot_device_name_.has_value()) {
                 return false;
@@ -2156,12 +2156,12 @@ bool SnapshotManager::PerformInitTransition(InitTransition transition,
         if (!snapuserd_client_->AttachDmUser(misc_name)) {
             // This error is unrecoverable. We cannot proceed because reads to
             // the underlying device will fail.
-            LOG(FATAL) << "Could not initialize snapuserd for " << user_cow_name;
+            LOG(FATAL) << "Could not initialize snapuserd for " << snapshot;
             return false;
         }
         // Now do special handling if we are using ublk device by moving the dm-linear
         // target to the new snapshot device
-        if (UpdateUsesUblk()) {
+        if (UpdateUsesUblk(lock.get())) {
             if (!EnsureDmLinearOverUblk(misc_name, snapshot_device_name_, base_sectors, 500ms)) {
                 return false;
             }
@@ -2205,6 +2205,17 @@ bool SnapshotManager::AreAllSnapshotsCancelled(LockedFile* lock) {
                      << "after applying an update. Assuming no snapshots.";
         // Let HandleCancelledUpdate resets UpdateState.
         return true;
+    }
+
+    // No snapshot partitions means this is a static-partitions-only OTA
+    // (e.g. boot_ota_16k page-size switch is one such case). All target
+    // partitions are written directly without snapshots; there is nothing
+    // that could have been "re-flashed". Treating an empty list as
+    // "all cancelled" would incorrectly cancel a valid update.
+    if (snapshots.empty()) {
+        LOG(INFO) << "No snapshot partitions found; "
+                  << "static-partitions-only update is not cancelled.";
+        return false;
     }
 
     std::map<std::string, bool> flashing_status;
@@ -2488,6 +2499,11 @@ uint32_t SnapshotManager::GetUpdateWorkerCount(LockedFile* lock) {
     return update_status.num_worker_threads();
 }
 
+int32_t SnapshotManager::GetUpdateWorkerThreadPriority(LockedFile* lock) {
+    SnapshotUpdateStatus update_status = ReadSnapshotUpdateStatus(lock);
+    return update_status.worker_thread_priority();
+}
+
 uint32_t SnapshotManager::GetVerificationBlockSize(LockedFile* lock) {
     SnapshotUpdateStatus update_status = ReadSnapshotUpdateStatus(lock);
     return update_status.verify_block_size();
@@ -2556,6 +2572,10 @@ bool SnapshotManager::MapTempOtaMetadataPartitionIfNeeded(
 
 std::string SnapshotManager::GetGlobalRollbackIndicatorPath() {
     return kRollbackIndicatorPath;
+}
+
+std::string SnapshotManager::GetGlobalMergeReportFilePath() {
+    return kGlobalMergeReportPath;
 }
 
 bool SnapshotManager::NeedSnapshotsInFirstStageMount() {
@@ -2831,54 +2851,52 @@ bool SnapshotManager::MapPartitionWithSnapshot(LockedFile* lock,
     remaining_time = GetRemainingTime(params.timeout_ms, begin);
     if (remaining_time.count() < 0) return false;
 
-    if (context == SnapshotContext::Update && live_snapshot_status->using_snapuserd()) {
+    if (context == SnapshotContext::Update) {
         // Stop here, we can't run dm-user yet, the COW isn't built.
         created_devices.Release();
         return true;
     }
 
-    if (live_snapshot_status->using_snapuserd()) {
-        // Get the source device (eg the view of the partition from before it was resized).
-        std::string source_device_path;
-        if (live_snapshot_status->old_partition_size() > 0) {
-            if (!MapSourceDevice(lock, params.GetPartitionName(), remaining_time,
-                                 &source_device_path)) {
-                LOG(ERROR) << "Could not map source device for: " << cow_name;
-                return false;
-            }
-
-            auto source_device = GetSourceDeviceName(params.GetPartitionName());
-            created_devices.EmplaceBack<AutoUnmapDevice>(&dm_, source_device);
-        } else {
-            source_device_path = base_path;
-        }
-
-        if (!WaitForDevice(source_device_path, remaining_time)) {
+    // Get the source device (eg the view of the partition from before it was resized).
+    std::string source_device_path;
+    if (live_snapshot_status->old_partition_size() > 0) {
+        if (!MapSourceDevice(lock, params.GetPartitionName(), remaining_time,
+                             &source_device_path)) {
+            LOG(ERROR) << "Could not map source device for: " << cow_name;
             return false;
         }
 
-        std::string cow_path;
-        if (!GetMappedImageDevicePath(cow_name, &cow_path)) {
-            LOG(ERROR) << "Could not determine path for: " << cow_name;
-            return false;
-        }
-        if (!WaitForDevice(cow_path, remaining_time)) {
-            return false;
-        }
-
-        auto name = GetSnapshotCowName(params.GetPartitionName(), GetSnapshotDriver(lock));
-
-        std::string new_cow_device;
-        if (!MapUserspaceCow(lock, name, cow_path, source_device_path, base_path, remaining_time,
-                             &new_cow_device)) {
-            LOG(ERROR) << "Could not map dm-user device for partition "
-                       << params.GetPartitionName();
-            return false;
-        }
-        created_devices.EmplaceBack<AutoUnmapDevice>(&dm_, name);
-
-        cow_device = new_cow_device;
+        auto source_device = GetSourceDeviceName(params.GetPartitionName());
+        created_devices.EmplaceBack<AutoUnmapDevice>(&dm_, source_device);
+    } else {
+        source_device_path = base_path;
     }
+
+    if (!WaitForDevice(source_device_path, remaining_time)) {
+        return false;
+    }
+
+    std::string cow_path;
+    if (!GetMappedImageDevicePath(cow_name, &cow_path)) {
+        LOG(ERROR) << "Could not determine path for: " << cow_name;
+        return false;
+    }
+    if (!WaitForDevice(cow_path, remaining_time)) {
+        return false;
+    }
+
+    auto name = params.GetPartitionName();
+
+    std::string new_cow_device;
+    if (!MapUserspaceCow(lock, name, cow_path, source_device_path, base_path, remaining_time,
+                         &new_cow_device)) {
+        LOG(ERROR) << "Could not map dm-user device for partition "
+                   << params.GetPartitionName();
+        return false;
+    }
+    created_devices.EmplaceBack<AutoUnmapDevice>(&dm_, name);
+
+    cow_device = new_cow_device;
 
     created_devices.Release();
 
@@ -3294,6 +3312,7 @@ bool SnapshotManager::WriteUpdateState(LockedFile* lock, UpdateState state,
         status.set_verify_block_size(old_status.verify_block_size());
         status.set_num_verification_threads(old_status.num_verification_threads());
         status.set_ublk_snapshots_enabled(old_status.ublk_snapshots_enabled());
+        status.set_worker_thread_priority(old_status.worker_thread_priority());
     }
     if (!WriteSnapshotUpdateStatus(lock, status)) {
         return false;
@@ -3527,38 +3546,15 @@ Return SnapshotManager::CreateUpdateSnapshots(const DeltaArchiveManifest& manife
 
     const auto& dap_metadata = manifest.dynamic_partition_metadata();
 
-    std::string vabc_disable_reason;
     if (!dap_metadata.vabc_enabled()) {
-        vabc_disable_reason = "not enabled metadata";
-    }
-    // Deduce supported features.
-    bool userspace_snapshots = true;
-    bool legacy_compression = GetLegacyCompressionEnabledProperty();
-
-    if (!vabc_disable_reason.empty()) {
-        if (userspace_snapshots) {
-            LOG(INFO) << "Userspace snapshots disabled: " << vabc_disable_reason;
-        }
-        if (legacy_compression) {
-            LOG(INFO) << "Compression disabled: " << vabc_disable_reason;
-        }
-        userspace_snapshots = false;
-        legacy_compression = false;
+        LOG(ERROR) << "Userspace snapshots are required";
+        return Return::Error();
     }
 
-    if (legacy_compression || userspace_snapshots) {
-        if (dap_metadata.cow_version() < kMinCowVersion ||
-            dap_metadata.cow_version() > kMaxCowVersion) {
-            LOG(ERROR) << "Manifest cow version is out of bounds (got: "
-                       << dap_metadata.cow_version() << ", min: " << kMinCowVersion
-                       << ", max: " << kMaxCowVersion << ")";
-            return Return::Error();
-        }
-    }
-
-    const bool using_snapuserd = userspace_snapshots || legacy_compression;
-    if (!using_snapuserd) {
-        LOG(ERROR) << "Using legacy Virtual A/B (dm-snapshot)";
+    if (dap_metadata.cow_version() < kMinCowVersion ||
+        dap_metadata.cow_version() > kMaxCowVersion) {
+        LOG(ERROR) << "Manifest cow version is out of bounds (got: " << dap_metadata.cow_version()
+                   << ", min: " << kMinCowVersion << ", max: " << kMaxCowVersion << ")";
         return Return::Error();
     }
     auto disable_ublk_through_manifest = false;
@@ -3571,16 +3567,16 @@ Return SnapshotManager::CreateUpdateSnapshots(const DeltaArchiveManifest& manife
     }
     std::string compression_algorithm;
     uint64_t compression_factor{};
-    if (using_snapuserd) {
-        compression_algorithm = dap_metadata.vabc_compression_param();
-        compression_factor = dap_metadata.compression_factor();
-        if (compression_algorithm.empty()) {
-            // Older OTAs don't set an explicit compression type, so default to gz.
-            compression_algorithm = "gz";
-        }
-        LOG(INFO) << "using compression algorithm: " << compression_algorithm
-                  << ", max compressible block size: " << compression_factor;
+    compression_algorithm = dap_metadata.vabc_compression_param();
+    compression_factor = dap_metadata.compression_factor();
+    if (compression_algorithm.empty()) {
+        LOG(ERROR) << "Compression algorithm not set in dap metadata, defaulting to lz4.";
+        compression_algorithm = "lz4";
+    } else if (compression_algorithm == "gz") {
+        LOG(WARNING) << "Using deprecated gz compression algorithm. Please use lz4 or zstd instead";
     }
+    LOG(INFO) << "using compression algorithm: " << compression_algorithm
+              << ", max compressible block size: " << compression_factor;
     auto read_ahead_size =
             android::base::GetUintProperty<uint>("ro.virtual_ab.read_ahead_size", kReadAheadSizeKb);
     PartitionCowCreator cow_creator{
@@ -3591,7 +3587,6 @@ Return SnapshotManager::CreateUpdateSnapshots(const DeltaArchiveManifest& manife
             .current_suffix = current_suffix,
             .update = nullptr,
             .extra_extents = {},
-            .using_snapuserd = using_snapuserd,
             .compression_algorithm = compression_algorithm,
             .compression_factor = compression_factor,
             .read_ahead_size = read_ahead_size,
@@ -3637,64 +3632,58 @@ Return SnapshotManager::CreateUpdateSnapshots(const DeltaArchiveManifest& manife
     // so we can access original blocks in case they are moved around. We do
     // not want to rely on the old super metadata slot because we don't
     // guarantee its validity after the slot switch is successful.
-    if (using_snapuserd) {
-        auto metadata = current_metadata->Export();
-        if (!metadata) {
-            LOG(ERROR) << "Could not export current metadata";
-            return Return::Error();
-        }
+    auto metadata = current_metadata->Export();
+    if (!metadata) {
+        LOG(ERROR) << "Could not export current metadata";
+        return Return::Error();
+    }
 
-        auto path = GetOldPartitionMetadataPath();
-        if (!android::fs_mgr::WriteToImageFile(path, *metadata.get())) {
-            LOG(ERROR) << "Cannot write old metadata to " << path;
-            return Return::Error();
-        }
+    auto path = GetOldPartitionMetadataPath();
+    if (!android::fs_mgr::WriteToImageFile(path, *metadata.get())) {
+        LOG(ERROR) << "Cannot write old metadata to " << path;
+        return Return::Error();
     }
 
     SnapshotUpdateStatus status = ReadSnapshotUpdateStatus(lock.get());
     status.set_state(update_state);
-    status.set_using_snapuserd(using_snapuserd);
+    status.set_using_snapuserd(true);
 
-    if (userspace_snapshots) {
-        status.set_userspace_snapshots(true);
-        LOG(INFO) << "Virtual A/B using userspace snapshots";
+    status.set_userspace_snapshots(true);
+    LOG(INFO) << "Virtual A/B using userspace snapshots";
 
-        if (GetIouringEnabledProperty()) {
-            status.set_io_uring_enabled(true);
-            LOG(INFO) << "io_uring for snapshots enabled";
-        }
-        if (GetODirectEnabledProperty()) {
-            status.set_o_direct(true);
-            LOG(INFO) << "o_direct for source image enabled";
-        }
-        if (GetSkipVerificationProperty()) {
-            status.set_skip_verification(true);
-            LOG(INFO) << "skipping verification of images";
-        }
-
-        status.set_cow_op_merge_size(
-                android::base::GetUintProperty<uint32_t>("ro.virtual_ab.cow_op_merge_size", 0));
-        status.set_num_worker_threads(
-                android::base::GetUintProperty<uint32_t>("ro.virtual_ab.num_worker_threads", 0));
-        status.set_verify_block_size(
-                android::base::GetUintProperty<uint32_t>("ro.virtual_ab.verify_block_size", 0));
-        status.set_num_verification_threads(
-                android::base::GetUintProperty<uint32_t>("ro.virtual_ab.num_verify_threads", 0));
-        if (disable_ublk_through_manifest) {
-            status.set_ublk_snapshots_enabled(false);
-            WriteSnapuserdModeHint(kSnapuserdModeDmUser);
-        } else {
-            status.set_ublk_snapshots_enabled(IsUblkEnabled());
-        }
-        is_snapshot_ublk_.emplace(status.ublk_snapshots_enabled());
-        LOG(INFO) << "Using ublk snapshots: " << status.ublk_snapshots_enabled();
-    } else if (legacy_compression) {
-        LOG(INFO) << "Virtual A/B using legacy snapuserd";
-    } else {
-        LOG(INFO) << "Virtual A/B using dm-snapshot";
+    if (GetIouringEnabledProperty()) {
+        status.set_io_uring_enabled(true);
+        LOG(INFO) << "io_uring for snapshots enabled";
+    }
+    if (GetODirectEnabledProperty()) {
+        status.set_o_direct(true);
+        LOG(INFO) << "o_direct for source image enabled";
+    }
+    if (GetSkipVerificationProperty()) {
+        status.set_skip_verification(true);
+        LOG(INFO) << "skipping verification of images";
     }
 
-    if (!device()->IsTestDevice() && using_snapuserd) {
+    status.set_cow_op_merge_size(
+            android::base::GetUintProperty<uint32_t>("ro.virtual_ab.cow_op_merge_size", 0));
+    status.set_num_worker_threads(
+            android::base::GetUintProperty<uint32_t>("ro.virtual_ab.num_worker_threads", 0));
+    status.set_verify_block_size(
+            android::base::GetUintProperty<uint32_t>("ro.virtual_ab.verify_block_size", 0));
+    status.set_num_verification_threads(
+            android::base::GetUintProperty<uint32_t>("ro.virtual_ab.num_verify_threads", 0));
+    status.set_worker_thread_priority(android::base::GetIntProperty<int32_t>(
+            "ro.virtual_ab.worker_thread_priority", 0));
+    if (disable_ublk_through_manifest) {
+        status.set_ublk_snapshots_enabled(false);
+        WriteSnapuserdModeHint(kSnapuserdModeDmUser);
+    } else {
+        status.set_ublk_snapshots_enabled(IsUblkEnabled());
+    }
+    is_snapshot_ublk_.emplace(status.ublk_snapshots_enabled());
+    LOG(INFO) << "Using ublk snapshots: " << status.ublk_snapshots_enabled();
+
+    if (!device()->IsTestDevice()) {
         // Terminate stale daemon if any
         std::unique_ptr<SnapuserdClient> snapuserd_client = std::move(snapuserd_client_);
         if (!snapuserd_client) {
@@ -3858,7 +3847,7 @@ Return SnapshotManager::CreateUpdateSnapshotsInternal(
     for (auto&& [name, snapshot_status] : *all_snapshot_status) {
         // Create the backing COW image if necessary.
         if (snapshot_status.cow_file_size() > 0) {
-            auto ret = CreateCowImage(lock, name);
+            auto ret = CreateCowImageWithTimeout(lock, name);
             if (!ret.is_ok()) {
                 LOG(ERROR) << "CreateCowImage failed: " << ret.string();
                 return AddRequiredSpace(ret, *all_snapshot_status);
@@ -3911,70 +3900,34 @@ Return SnapshotManager::InitializeUpdateSnapshots(
             return Return::Error();
         }
 
-        if (it->second.using_snapuserd()) {
-            unique_fd fd(open(cow_path.c_str(), O_RDWR | O_CLOEXEC));
-            if (fd < 0) {
-                PLOG(ERROR) << "open " << cow_path << " failed for snapshot "
-                            << cow_params.partition_name;
-                return Return::Error();
-            }
+        unique_fd fd(open(cow_path.c_str(), O_RDWR | O_CLOEXEC));
+        if (fd < 0) {
+            PLOG(ERROR) << "open " << cow_path << " failed for snapshot "
+                        << cow_params.partition_name;
+            return Return::Error();
+        }
 
-            CowOptions options;
-            if (device()->IsTestDevice()) {
-                options.scratch_space = false;
-            }
-            options.compression = it->second.compression_algorithm();
-            if (cow_version >= 3) {
-                options.op_count_max = it->second.estimated_ops_buffer_size();
-                options.max_blocks = {it->second.device_size() / options.block_size};
-            }
+        CowOptions options;
+        if (device()->IsTestDevice()) {
+            options.scratch_space = false;
+        }
+        options.compression = it->second.compression_algorithm();
+        if (cow_version >= 3) {
+            options.op_count_max = it->second.estimated_ops_buffer_size();
+            options.max_blocks = {it->second.device_size() / options.block_size};
+        }
 
-            auto writer = CreateCowWriter(cow_version, options, std::move(fd));
-            if (!writer->Finalize()) {
-                LOG(ERROR) << "Could not initialize COW device for " << target_partition->name();
-                return Return::Error();
-            }
-        } else {
-            auto ret = InitializeKernelCow(cow_path);
-            if (!ret.is_ok()) {
-                LOG(ERROR) << "Can't zero-fill COW device for " << target_partition->name() << ": "
-                           << cow_path;
-                return AddRequiredSpace(ret, all_snapshot_status);
-            }
+        auto writer = CreateCowWriter(cow_version, options, std::move(fd));
+        if (!writer->Finalize()) {
+            LOG(ERROR) << "Could not initialize COW device for " << target_partition->name();
+            return Return::Error();
         }
         // Let destructor of created_devices_for_cow to unmap the COW devices.
     };
     return Return::Ok();
 }
 
-bool SnapshotManager::MapUpdateSnapshot(const CreateLogicalPartitionParams& params,
-                                        std::string* snapshot_path) {
-    auto lock = LockShared();
-    if (!lock) return false;
-    if (!UnmapPartitionWithSnapshot(lock.get(), params.GetPartitionName())) {
-        LOG(ERROR) << "Cannot unmap existing snapshot before re-mapping it: "
-                   << params.GetPartitionName();
-        return false;
-    }
 
-    SnapshotStatus status;
-    if (!ReadSnapshotStatus(lock.get(), params.GetPartitionName(), &status)) {
-        return false;
-    }
-    if (status.using_snapuserd()) {
-        LOG(ERROR) << "Cannot use MapUpdateSnapshot with snapuserd";
-        return false;
-    }
-
-    SnapshotPaths paths;
-    if (!MapPartitionWithSnapshot(lock.get(), params, SnapshotContext::Update, &paths)) {
-        return false;
-    }
-
-    *snapshot_path = paths.target_device;
-    DCHECK(!snapshot_path->empty());
-    return true;
-}
 
 std::unique_ptr<ICowWriter> SnapshotManager::OpenSnapshotWriter(
         const android::fs_mgr::CreateLogicalPartitionParams& params,
@@ -4186,6 +4139,18 @@ std::unique_ptr<AutoDevice> SnapshotManager::EnsureMetadataMounted() {
     auto ret = AutoUnmountDevice::New(device_->GetMetadataDir());
     if (ret == nullptr) return nullptr;
 
+    // Ensure metadata directory exists. Otherwise, fail gracefully.
+    std::error_code ec;
+    if (!std::filesystem::exists(metadata_dir_, ec)) {
+        if (ec) {
+            LOG(ERROR) << "Failed to check existence of " << metadata_dir_ << ": " << ec.message();
+        } else {
+            LOG(INFO) << "Metadata directory does not exist: " << metadata_dir_
+                      << ", assuming no OTA pending.";
+        }
+        return nullptr;
+    }
+
     // In rescue mode, it is possible to erase and format metadata, but /metadata/ota is not
     // created to execute snapshot updates. Hence, subsequent calls is likely to fail because
     // Lock*() fails. By failing early and returning nullptr here, update_engine_sideload can
@@ -4251,6 +4216,25 @@ bool SnapshotManager::HandleImminentDataWipe(const std::function<void()>& callba
                     LOG(INFO) << "Slot is marked successful, allowing wipe and merge.";
                     try_merge = true;
                     break;
+                }
+
+                // For static-partitions-only OTAs (e.g. boot_ota_16k page
+                // size switch is one such case), there are no snapshot
+                // partitions — all target partitions are written directly.
+                // Rolling back the slot switch would lose the update. Detect
+                // this by checking whether any snapshot entries exist; if
+                // none, allow the wipe without reverting the active slot.
+                {
+                    auto check_lock = LockExclusive();
+                    std::vector<std::string> existing_snapshots;
+                    if (check_lock &&
+                        ListSnapshots(check_lock.get(), &existing_snapshots) &&
+                        existing_snapshots.empty()) {
+                        LOG(INFO) << "No snapshot partitions found; "
+                                     "static-partitions-only update detected. "
+                                     "Allowing wipe without slot rollback.";
+                        break;
+                    }
                 }
 
                 // We're not allowed to forward merge, so forcefully rollback the
@@ -4379,44 +4363,6 @@ UpdateState SnapshotManager::ProcessUpdateStateOnDataWipe(const std::function<bo
 
 bool SnapshotManager::HasForwardMergeIndicator() {
     return access(GetForwardMergeIndicatorPath().c_str(), F_OK) == 0;
-}
-
-bool SnapshotManager::EnsureNoOverflowSnapshot(LockedFile* lock) {
-    CHECK(lock);
-
-    std::vector<std::string> snapshots;
-    if (!ListSnapshots(lock, &snapshots)) {
-        LOG(ERROR) << "Could not list snapshots.";
-        return false;
-    }
-
-    for (const auto& snapshot : snapshots) {
-        SnapshotStatus status;
-        if (!ReadSnapshotStatus(lock, snapshot, &status)) {
-            return false;
-        }
-        if (status.using_snapuserd()) {
-            continue;
-        }
-
-        std::vector<DeviceMapper::TargetInfo> targets;
-        if (!dm_.GetTableStatus(snapshot, &targets)) {
-            LOG(ERROR) << "Could not read snapshot device table: " << snapshot;
-            return false;
-        }
-        if (targets.size() != 1) {
-            LOG(ERROR) << "Unexpected device-mapper table for snapshot: " << snapshot
-                       << ", size = " << targets.size();
-            return false;
-        }
-        if (targets[0].IsOverflowSnapshot()) {
-            LOG(ERROR) << "Detected overflow in snapshot " << snapshot
-                       << ", CoW device size computation is wrong!";
-            return false;
-        }
-    }
-
-    return true;
 }
 
 CreateResult SnapshotManager::RecoveryCreateSnapshotDevices() {
@@ -4551,12 +4497,12 @@ bool SnapshotManager::WaitForDevice(const std::string& device,
     return true;
 }
 
-bool SnapshotManager::IsSnapuserdRequired() {
+bool SnapshotManager::AreSnapshotsActive() {
     auto lock = LockExclusive();
     if (!lock) return false;
 
     auto status = ReadSnapshotUpdateStatus(lock.get());
-    return status.state() != UpdateState::None && status.using_snapuserd();
+    return status.state() != UpdateState::None;
 }
 
 bool SnapshotManager::PrepareSnapuserdArgsForSelinux(std::vector<std::string>* snapuserd_argv) {
@@ -4578,39 +4524,35 @@ bool SnapshotManager::DetachFirstStageSnapuserdForSelinux() {
     size_t num_cows = 0;
     size_t ok_cows = 0;
     for (const auto& snapshot : snapshots) {
-        std::string user_cow_name = GetSnapshotCowName(snapshot, GetSnapshotDriver(lock.get()));
-
-        if (dm_.GetState(user_cow_name) == DmDeviceState::INVALID) {
+        if (dm_.GetState(snapshot) == DmDeviceState::INVALID) {
             continue;
         }
 
         DeviceMapper::TargetInfo target;
-        if (!GetSingleTarget(user_cow_name, TableQuery::Table, &target)) {
+        if (!GetSingleTarget(snapshot, TableQuery::Table, &target)) {
             continue;
         }
 
         auto target_type = DeviceMapper::GetTargetType(target.spec);
-        if (target_type != "user" &&
-            !(target_type == "linear" && IsParentUblkDevice(user_cow_name))) {
-            LOG(ERROR) << "Unexpected target type for " << user_cow_name << ": " << target_type;
+        if (target_type != "user" && !(target_type == "linear" && IsParentUblkDevice(snapshot))) {
+            LOG(ERROR) << "Unexpected target type for " << snapshot << ": " << target_type;
             continue;
         }
 
         num_cows++;
-        auto misc_name = user_cow_name;
 
-        if (!UpdateUsesUblk()) {
+        if (!UpdateUsesUblk(lock.get())) {
             DmTable table;
-            table.Emplace<DmTargetUser>(0, target.spec.length, misc_name);
-            if (!dm_.LoadTableAndActivate(user_cow_name, table)) {
-                LOG(ERROR) << "Unable to swap tables for " << misc_name;
+            table.Emplace<DmTargetUser>(0, target.spec.length, snapshot);
+            if (!dm_.LoadTableAndActivate(snapshot, table)) {
+                LOG(ERROR) << "Unable to swap tables for " << snapshot;
                 continue;
             }
 
             // Wait for ueventd to acknowledge and create the control device node.
-            std::string control_device = "/dev/dm-user/" + misc_name;
+            std::string control_device = "/dev/dm-user/" + snapshot;
             if (!WaitForDevice(control_device, 10s)) {
-                LOG(ERROR) << "dm-user control device no found:  " << misc_name;
+                LOG(ERROR) << "dm-user control device no found:  " << snapshot;
                 continue;
             }
 
@@ -4698,17 +4640,29 @@ bool SnapshotManager::WriteMergeReport(const SnapshotMergeReport& report) {
     return WriteMergeReport(lock.get(), report);
 }
 
+bool SnapshotManager::DeleteMergeReport() {
+    auto lock = LockExclusive();
+    if (!lock) return false;
+
+    return RemoveFileIfExists(GetMergeReportFilePath());
+}
+
 SnapshotMergeReport SnapshotManager::ReadMergeReport(LockedFile* lock) {
     CHECK(lock);
 
     SnapshotMergeReport report;
     std::string contents;
-    if (!android::base::ReadFileToString(GetMergeReportFilePath(), &contents)) {
-        PLOG(ERROR) << "Read merge_stats file failed";
+    auto path = GetMergeReportFilePath();
+    if (!android::base::ReadFileToString(path, &contents)) {
+        if (errno == ENOENT) {
+            LOG(INFO) << "merge_stats file does not exist: " << path;
+        } else {
+            PLOG(ERROR) << "Read merge_stats file failed: " << path;
+        }
         return {};
     }
     if (!report.ParseFromString(contents)) {
-        LOG(ERROR) << "Unable to parse merge_stats file";
+        LOG(ERROR) << "Unable to parse merge_stats file: " << path;
         return {};
     }
     return report;

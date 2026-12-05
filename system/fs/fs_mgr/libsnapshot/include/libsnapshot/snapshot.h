@@ -198,14 +198,6 @@ class ISnapshotManager {
     virtual Return CreateUpdateSnapshots(
             const chromeos_update_engine::DeltaArchiveManifest& manifest) = 0;
 
-    // Map a snapshotted partition for OTA clients to write to. Write-protected regions are
-    // determined previously in CreateSnapshots.
-    //
-    // |snapshot_path| must not be nullptr.
-    //
-    // This method will return false if ro.virtual_ab.compression.enabled is true.
-    virtual bool MapUpdateSnapshot(const android::fs_mgr::CreateLogicalPartitionParams& params,
-                                   std::string* snapshot_path) = 0;
 
     // Create an ICowWriter to build a snapshot against a target partition. The partition name
     // must be suffixed. If a source partition exists, it must be specified as well. The source
@@ -215,7 +207,7 @@ class ISnapshotManager {
             const android::fs_mgr::CreateLogicalPartitionParams& params,
             std::optional<uint64_t> label = {}) = 0;
 
-    // Unmap a snapshot device or CowWriter that was previously opened with MapUpdateSnapshot,
+    // Unmap a snapshot device or CowWriter that was previously opened with
     // OpenSnapshotWriter. All outstanding open descriptors, writers, or
     // readers must be deleted before this is called.
     virtual bool UnmapUpdateSnapshot(const std::string& target_partition_name) = 0;
@@ -297,6 +289,7 @@ class ISnapshotManager {
     // Interact with the merge_stats file.
     virtual SnapshotMergeReport ReadMergeReport() = 0;
     virtual bool WriteMergeReport(const SnapshotMergeReport& report) = 0;
+    virtual bool DeleteMergeReport() = 0;
 };
 
 class SnapshotManager final : public ISnapshotManager {
@@ -330,6 +323,7 @@ class SnapshotManager final : public ISnapshotManager {
 
     // Helper function for second stage init to restorecon on the rollback indicator.
     static std::string GetGlobalRollbackIndicatorPath();
+    static std::string GetGlobalMergeReportFilePath();
 
     // Populate |snapuserd_argv| with the necessary arguments to restart snapuserd
     // after loading selinux policy.
@@ -359,8 +353,7 @@ class SnapshotManager final : public ISnapshotManager {
     UpdateState GetUpdateState(double* progress = nullptr) override;
     bool UpdateUsesSnapuserd() override;
     Return CreateUpdateSnapshots(const DeltaArchiveManifest& manifest) override;
-    bool MapUpdateSnapshot(const CreateLogicalPartitionParams& params,
-                           std::string* snapshot_path) override;
+
     std::unique_ptr<ICowWriter> OpenSnapshotWriter(
             const android::fs_mgr::CreateLogicalPartitionParams& params,
             std::optional<uint64_t> label) override;
@@ -381,6 +374,7 @@ class SnapshotManager final : public ISnapshotManager {
     bool IsCancelUpdateSafe() override;
     SnapshotMergeReport ReadMergeReport() override;
     bool WriteMergeReport(const SnapshotMergeReport& report) override;
+    bool DeleteMergeReport() override;
 
     // We can't use WaitForFile during first-stage init, because ueventd is not
     // running and therefore will not automatically create symlinks. Instead,
@@ -390,9 +384,8 @@ class SnapshotManager final : public ISnapshotManager {
         uevent_regen_callback_ = callback;
     }
 
-    // If true, compression is enabled for this update. This is used by
-    // first-stage to decide whether to launch snapuserd.
-    bool IsSnapuserdRequired();
+    // Returns true if snapshots are active (an update is in progress).
+    bool AreSnapshotsActive();
 
     // This is primarily invoked during device reboot after an OTA update.
     //
@@ -407,8 +400,6 @@ class SnapshotManager final : public ISnapshotManager {
 
     // Resume the snapshot merge.
     bool ResumeSnapshotMerge();
-
-    enum class SnapshotDriver { DM_USER, UBLK };
 
     bool UpdateUsesUblk();
     // Add new public entries above this line.
@@ -493,8 +484,6 @@ class SnapshotManager final : public ISnapshotManager {
     };
     static std::unique_ptr<LockedFile> OpenFile(const std::string& file, int lock_flags);
 
-    SnapshotDriver GetSnapshotDriver(LockedFile* lock);
-
     // Create a new snapshot record. This creates the backing COW store and
     // persists information needed to map the device. The device can be mapped
     // with MapSnapshot().
@@ -516,6 +505,7 @@ class SnapshotManager final : public ISnapshotManager {
     // |name| should be the base partition name (e.g. "system_a"). Create the
     // backing COW image using the size previously passed to CreateSnapshot().
     Return CreateCowImage(LockedFile* lock, const std::string& name);
+    Return CreateCowImageWithTimeout(LockedFile* lock, const std::string& name);
 
     bool MapUserspaceCowDmUser(const std::string& name, const std::string& misc_name,
                                const std::string& cow_file, const std::string& base_device,
@@ -787,9 +777,6 @@ class SnapshotManager final : public ISnapshotManager {
     // This should only be called in recovery.
     bool UnmapAllPartitionsInRecovery();
 
-    // Check no snapshot overflows. Note that this returns false negatives if the snapshot
-    // overflows, then is remapped and not written afterwards.
-    bool EnsureNoOverflowSnapshot(LockedFile* lock);
 
     enum class Slot { Unknown, Source, Target };
     friend std::ostream& operator<<(std::ostream& os, SnapshotManager::Slot slot);
@@ -861,6 +848,9 @@ class SnapshotManager final : public ISnapshotManager {
 
     // Get number of threads to perform post OTA boot verification
     uint32_t GetUpdateWorkerCount(LockedFile* lock);
+
+    // Get the worker thread priority
+    int32_t GetUpdateWorkerThreadPriority(LockedFile* lock);
 
     // Get the verification block size
     uint32_t GetVerificationBlockSize(LockedFile* lock);

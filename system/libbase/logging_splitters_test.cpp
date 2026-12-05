@@ -209,7 +209,7 @@ TEST(logging_splitters, LogdChunkSplitter_WithFile) {
   std::string tag = "tag";
   std::string file = "/path/to/myfile.cpp";
   int line = 1000;
-  auto file_header = StringPrintf("%s:%d] ", file.c_str(), line);
+  auto file_header = StrCat(file, ":", std::to_string(line), "] ");
   ptrdiff_t max_size = LOGGER_ENTRY_MAX_PAYLOAD - tag.size() - 35;
 
   auto first_string_size = 1000;

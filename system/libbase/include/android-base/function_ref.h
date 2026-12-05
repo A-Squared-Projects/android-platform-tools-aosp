@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <concepts>
 #include <type_traits>
 #include <utility>
 
@@ -91,28 +92,27 @@ class function_ref<Ret(Args...)> final {
 
   function_ref(RawFunc* funcptr) noexcept { *this = funcptr; }
 
-  template <class Callable, class = std::enable_if_t<
-                                std::is_invocable_r_v<Ret, Callable, Args...> &&
-                                !std::is_same_v<function_ref, std::remove_reference_t<Callable>>>>
+  template <class Callable>
+    requires(std::is_invocable_r_v<Ret, Callable, Args...> &&
+             !std::same_as<function_ref, std::remove_cvref_t<Callable>>)
   function_ref(Callable&& c) noexcept {
     *this = std::forward<Callable>(c);
   }
 
   function_ref& operator=(RawFunc* funcptr) noexcept {
-    mTypeErasedFunction = [](uintptr_t funcptr, Args... args) -> Ret {
+    mTypeErasedFunction = [](uintptr_t funcptr, Args&&... args) -> Ret {
       return (reinterpret_cast<RawFunc*>(funcptr))(std::forward<Args>(args)...);
     };
     mCallable = reinterpret_cast<uintptr_t>(funcptr);
     return *this;
   }
 
-  template <class Callable, class = std::enable_if_t<
-                                std::is_invocable_r_v<Ret, Callable, Args...> &&
-                                !std::is_same_v<function_ref, std::remove_reference_t<Callable>>>>
+  template <class Callable>
+    requires(std::is_invocable_r_v<Ret, Callable, Args...> &&
+             !std::same_as<function_ref, std::remove_cvref_t<Callable>>)
   function_ref& operator=(Callable&& c) noexcept {
-    mTypeErasedFunction = [](uintptr_t callable, Args... args) -> Ret {
-      // Generate a lambda that remembers the type of the passed
-      // |Callable|.
+    mTypeErasedFunction = [](uintptr_t callable, Args&&... args) -> Ret {
+      // Generate a lambda that remembers the type of the passed |Callable|.
       return (*reinterpret_cast<std::remove_reference_t<Callable>*>(callable))(
           std::forward<Args>(args)...);
     };
@@ -120,12 +120,27 @@ class function_ref<Ret(Args...)> final {
     return *this;
   }
 
-  Ret operator()(Args... args) const {
-    return mTypeErasedFunction(mCallable, std::forward<Args>(args)...);
+  template <class... FwdArgs>
+    requires(std::convertible_to<FwdArgs, Args> && ...)
+  Ret operator()(FwdArgs&&... args) const {
+    // Perfect forwarding ensures that we don't have extra copies/moves here for a function that
+    // takes its parameter by value. The only gotcha is to make it fit the parameter into the
+    // expected Args&& and at the same time not force-cast T& to T&&. The conditional here does
+    // it by casting the lvalue reference directly to the expected argument type: if it is a value
+    // it would create a copy that would've happened anyway, otherwise we pass over the reference.
+    // This is the only inefficiency here: a copy gets created right here and moved into the
+    // captured inner function instead of copying straight into it; the only way to get rid of this
+    // move is to write a fully manual struct that stores a void* pointer to the parameter and
+    // its value category and unwraps right at the inner call, but that code is big, ugly,
+    // error-prone, and would get replaced by the STL implementation soon enough to not bother.
+    return mTypeErasedFunction(
+        mCallable,
+        static_cast<std::conditional_t<std::is_lvalue_reference_v<FwdArgs>, Args, Args&&>>(
+            args)...);
   }
 
  private:
-  using TypeErasedFunc = Ret(uintptr_t, Args...);
+  using TypeErasedFunc = Ret(uintptr_t, Args&&...);
   TypeErasedFunc* mTypeErasedFunction;
   uintptr_t mCallable;
 };

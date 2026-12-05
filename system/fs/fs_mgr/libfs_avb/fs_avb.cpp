@@ -320,7 +320,7 @@ bool IsPublicKeyMatching(const FstabEntry& fstab_entry, const std::string& publi
     // or a string indicating multiple keys separated by ':'.
     std::vector<std::string> allowed_avb_keys;
     auto list_avb_keys_in_dir = ListFiles(fstab_entry.avb_keys);
-    if (list_avb_keys_in_dir.ok()) {
+    if (list_avb_keys_in_dir.has_value()) {
         std::sort(list_avb_keys_in_dir->begin(), list_avb_keys_in_dir->end());
         allowed_avb_keys = *list_avb_keys_in_dir;
     } else {
@@ -566,6 +566,8 @@ AvbHashtreeResult AvbHandle::SetUpAvbHashtree(FstabEntry* fstab_entry, bool wait
 }
 
 bool AvbHandle::TearDownAvbHashtree(FstabEntry* fstab_entry, bool wait) {
+    using namespace std::chrono_literals;
+
     if (!fstab_entry) {
         return false;
     }

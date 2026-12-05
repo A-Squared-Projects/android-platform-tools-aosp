@@ -32,6 +32,7 @@
 #include "android-base/properties.h"
 #include "android-base/scopeguard.h"
 #include "android-base/stringprintf.h"
+#include "android-base/strings.h"
 #include "android-base/test_utils.h"
 
 #include <gtest/gtest.h>
@@ -585,7 +586,7 @@ TEST(logging, PLOG_VERBOSE_enabled) {
 
 
 TEST(logging, UNIMPLEMENTED) {
-  std::string expected = android::base::StringPrintf("%s unimplemented ", __PRETTY_FUNCTION__);
+  std::string expected = android::base::StrCat(__PRETTY_FUNCTION__, " unimplemented ");
 
   android::base::CapturedStderr cap;
   errno = ENOENT;

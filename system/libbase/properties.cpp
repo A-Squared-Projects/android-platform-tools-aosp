@@ -221,7 +221,6 @@ static void WaitForPropertyCallback(void* data_ptr, const char*, const char* val
   }
 }
 
-// TODO: chrono_utils?
 static void DurationToTimeSpec(timespec& ts, const std::chrono::milliseconds d) {
   auto s = std::chrono::duration_cast<std::chrono::seconds>(d);
   auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(d - s);

@@ -252,11 +252,11 @@ cc_defaults {
             static_libs: [
                 "libublksrv",
             ],
+            srcs: [
+                "testing/ublk_harness.cpp",
+            ],
         },
     },
-    include_dirs: [
-        ".",
-    ],
     header_libs: [
         "libstorage_literals_headers",
         "libfiemap_headers",
@@ -356,9 +356,6 @@ cc_binary_host {
         "liburing",
         "libz",
         "liburing_cpp",
-    ],
-    include_dirs: [
-        ".",
     ],
     header_libs: [
         "libstorage_literals_headers",

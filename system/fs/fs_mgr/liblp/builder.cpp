@@ -496,6 +496,32 @@ Partition* MetadataBuilder::FindPartition(std::string_view name) const {
     return nullptr;
 }
 
+bool MetadataBuilder::RenamePartition(Partition* partition, std::string_view new_name) {
+    if (new_name.empty()) {
+        LERROR << "Partition must have a non-empty name.";
+        return false;
+    }
+    if (new_name.size() > sizeof(LpMetadataPartition::name)) {
+        LERROR << "Partition name is too long: " << new_name;
+        return false;
+    }
+    if (partition->name() == new_name) {
+        return true;
+    }
+    if (FindPartition(new_name)) {
+        LERROR << "Attempting to rename partition to existing name: " << new_name;
+        return false;
+    }
+    for (char c : new_name) {
+        if (!isalnum(c) && c != '_') {
+            LERROR << "Partition name contains invalid character: " << c;
+            return false;
+        }
+    }
+    partition->name_ = new_name;
+    return true;
+}
+
 PartitionGroup* MetadataBuilder::FindGroup(std::string_view group_name) const {
     for (const auto& group : groups_) {
         if (group->name() == group_name) {
@@ -944,6 +970,34 @@ bool MetadataBuilder::FindBlockDeviceByName(const std::string& partition_name,
 bool MetadataBuilder::HasBlockDevice(const std::string& partition_name) const {
     uint32_t index;
     return FindBlockDeviceByName(partition_name, &index);
+}
+
+bool MetadataBuilder::AddBlockDevice(const std::string& partition_name, uint64_t size) {
+    if (HasBlockDevice(partition_name)) {
+        LERROR << "Partition name " << partition_name << " has already been added to super";
+        return false;
+    }
+    if (partition_name.size() >
+        sizeof(static_cast<LpMetadataBlockDevice*>(nullptr)->partition_name)) {
+        LERROR << "Partition name " << partition_name << " exceeds maximum length.";
+        return false;
+    }
+
+    BlockDeviceInfo super_info;
+    if (!GetBlockDeviceInfo(LP_METADATA_DEFAULT_PARTITION_NAME, &super_info)) {
+        LERROR << "Cannot read super block device info.";
+        return false;
+    }
+
+    LpMetadataBlockDevice device = {};
+    device.size = size;
+    device.alignment = super_info.alignment;
+    device.alignment_offset = 0;
+    device.first_logical_sector = 0;
+    strncpy(device.partition_name, partition_name.c_str(), sizeof(device.partition_name));
+
+    block_devices_.push_back(device);
+    return true;
 }
 
 bool MetadataBuilder::GetBlockDeviceInfo(const std::string& partition_name,

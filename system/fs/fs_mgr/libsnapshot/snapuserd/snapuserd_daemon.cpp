@@ -23,7 +23,9 @@
 #include <storage_literals/storage_literals.h>
 #include "android-base/file.h"
 
+#include <unistd.h>
 #include "snapuserd_daemon.h"
+#include "utility.h"
 
 using namespace android::storage_literals;
 
@@ -38,6 +40,7 @@ DEFINE_bool(o_direct, false, "If true, enable direct reads on source device");
 DEFINE_bool(skip_verification, false, "If true, skip verification of partitions");
 DEFINE_int32(cow_op_merge_size, 0, "number of operations to be processed at once");
 DEFINE_int32(worker_count, 4, "number of worker threads used to serve I/O requests to dm-user");
+DEFINE_int32(worker_thread_priority, 0, "priority of worker threads");
 DEFINE_int32(verify_block_size, 1_MiB, "block sized used during verification of snapshots");
 DEFINE_int32(num_verify_threads, 3, "number of threads used during verification phase");
 DEFINE_bool(ublk, false, "If true, use ublk instead of dm-user");
@@ -192,8 +195,6 @@ bool Daemon::StartServerForUserspaceSnapshots(int arg_start, int argc, char** ar
     // Set block_server_opener_
     user_server_.Initialize(FLAGS_ublk);
 
-    user_server_.SetServerRunning();
-
     if (FLAGS_socket_handoff) {
         return user_server_.RunForSocketHandoff();
     }
@@ -216,6 +217,19 @@ bool Daemon::StartServerForUserspaceSnapshots(int arg_start, int argc, char** ar
         socket_ = FLAGS_fd_num;
         user_server_.SetUeventHelper(uevent_helper);
     }
+
+    if (FLAGS_ublk) {
+        long num_cpus = sysconf(_SC_NPROCESSORS_CONF);
+        if (num_cpus <= 0) {
+            LOG(WARNING) << "sysconf failed, defaulting UBLK worker count to 1";
+        }
+        int new_worker_count = AdjustWorkerCountForCpu(FLAGS_worker_count, num_cpus);
+        if (num_cpus > 0 && new_worker_count < FLAGS_worker_count) {
+            LOG(INFO) << "Capping UBLK worker count to " << new_worker_count << " (possible CPUs)";
+        }
+        FLAGS_worker_count = new_worker_count;
+    }
+
     for (int i = arg_start; i < argc; i++) {
         auto parts = android::base::Split(argv[i], ",");
         if (parts.size() != 4) {
@@ -230,6 +244,7 @@ bool Daemon::StartServerForUserspaceSnapshots(int arg_start, int argc, char** ar
                 .cow_op_merge_size = static_cast<uint32_t>(FLAGS_cow_op_merge_size),
                 .verify_block_size = static_cast<uint32_t>(FLAGS_verify_block_size),
                 .num_verification_threads = static_cast<uint32_t>(FLAGS_num_verify_threads),
+                .worker_thread_priority = FLAGS_worker_thread_priority,
         };
         auto handler = user_server_.AddHandler(parts[0], parts[1], parts[2], parts[3], options);
         if (!handler || !user_server_.StartHandler(parts[0])) {
@@ -275,18 +290,11 @@ void Daemon::MaskAllSignals() {
 }
 
 void Daemon::Interrupt() {
-    // TODO: We cannot access system property during first stage init.
-    // Until we remove the dm-snapshot code, we will have this check
-    // and verify it through a temp variable.
-    if (user_server_.IsServerRunning()) {
-        user_server_.Interrupt();
-    }
+    user_server_.Interrupt();
 }
 
 void Daemon::ReceivedSocketSignal() {
-    if (user_server_.IsServerRunning()) {
-        user_server_.ReceivedSocketSignal();
-    }
+    user_server_.ReceivedSocketSignal();
 }
 
 void Daemon::SignalHandler(int signal) {

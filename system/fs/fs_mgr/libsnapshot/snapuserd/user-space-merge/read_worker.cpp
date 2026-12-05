@@ -278,11 +278,10 @@ bool ReadWorker::Run() {
     std::string thread_name = "ReadWorker_" + misc_name_;
     prctl(PR_SET_NAME, thread_name.c_str());
 
-    auto worker_thread_priority = android::base::GetUintProperty<uint32_t>(
-            "ro.virtual_ab.worker_thread_priority", ANDROID_PRIORITY_NORMAL);
+    auto worker_thread_priority = snapuserd_->GetHandlerOptions().worker_thread_priority;
 
     if (!SetThreadPriority(worker_thread_priority)) {
-        SNAP_PLOG(ERROR) << "Failed to set thread priority";
+        SNAP_PLOG(ERROR) << "Failed to set thread priority to " << worker_thread_priority;
     }
 
     // Start serving IO
@@ -400,6 +399,14 @@ bool ReadWorker::ReadAlignedSector(sector_t sector, size_t sz) {
                         SNAP_LOG(ERROR) << "Invalid I/O block found. io_block: " << io_block
                                         << " CowOperation-new-block: " << cow_op->new_block
                                         << " compression-size: " << compression_size;
+                        return false;
+                    }
+                    // |decompressed_buffer_| is allocated based on the max compression size.
+                    // Hence we need to bounds check to prevent buffer overflow
+                    if (compression_size > reader_->GetMaxCompressionSize()) {
+                        SNAP_LOG(ERROR) << "Compression size: " << compression_size
+                                        << " is greater than max compression size: "
+                                        << reader_->GetMaxCompressionSize();
                         return false;
                     }
 

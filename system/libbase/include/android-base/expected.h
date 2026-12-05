@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -489,7 +490,9 @@ class _NODISCARD_ expected<void, E> {
   constexpr bool ok() const noexcept { return has_value(); }
   constexpr explicit operator bool() const noexcept { return has_value(); }
 
-  constexpr void value() const& { if (!has_value()) std::get<0>(var_); }
+  constexpr void value() const& {
+    if (!has_value()) std::ignore = std::get<0>(var_);
+  }
 
   constexpr const E& error() const& { return std::get<1>(var_).error(); }
   constexpr E& error() & { return std::get<1>(var_).error(); }

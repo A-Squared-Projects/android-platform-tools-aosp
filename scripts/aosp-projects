@@ -9,6 +9,7 @@ system/core                  platform/system/core
 system/extras                platform/system/extras
 system/fs/fs_mgr             platform/system/fs/fs_mgr
 system/libbase               platform/system/libbase
+system/libprocinfo           platform/system/libprocinfo
 system/libziparchive         platform/system/libziparchive
 system/logging               platform/system/logging
 system/tools/mkbootimg       platform/system/tools/mkbootimg

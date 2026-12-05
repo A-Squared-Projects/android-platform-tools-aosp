@@ -348,7 +348,7 @@ TEST(strings, EndsWithIgnoreCase_std_string) {
 TEST(strings, EndsWith_char) {
   ASSERT_FALSE(android::base::EndsWith("", 'o'));
   ASSERT_TRUE(android::base::EndsWith("foo", 'o'));
-  ASSERT_FALSE(android::base::EndsWith("foo", "f"));
+  ASSERT_FALSE(android::base::EndsWith("foo", 'f'));
 }
 
 TEST(strings, EqualsIgnoreCase) {
@@ -424,3 +424,29 @@ TEST(strings, StringReplace_true) {
 TEST(strings, ErrnoNumberAsString) {
   EXPECT_EQ("No such file or directory", android::base::ErrnoNumberAsString(ENOENT));
 }
+
+TEST(strings, StrCat) {
+  EXPECT_EQ("ab", android::base::StrCat("a", "b"));
+
+  EXPECT_EQ("Fast String Concatenation",
+            android::base::StrCat("Fast ", "String ", "Concatenation"));
+
+  EXPECT_EQ("abcd", android::base::StrCat("a", "b", "c", "d"));
+
+  // Empty strings
+  EXPECT_EQ("", android::base::StrCat("", ""));
+  EXPECT_EQ("", android::base::StrCat("", "", "", ""));
+  EXPECT_EQ("ab", android::base::StrCat("", "a", "", "b", ""));
+
+  // Different types
+  std::string s1 = "a";
+  std::string_view s2 = "b";
+  char s3[] = "e";
+  EXPECT_EQ("abcde", android::base::StrCat(s1, s2, "c", std::string("d"), s3));
+
+  // Large strings
+  std::string long1(1000, 'x');
+  std::string long2(2000, 'y');
+  EXPECT_EQ(long1 + long2, android::base::StrCat(long1, long2));
+}
+

@@ -25,7 +25,7 @@
 #include <string>
 #include <thread>
 
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #if !defined(_WIN32)
 using namespace std::literals;
@@ -297,7 +297,8 @@ TEST(properties, CachedProperty_WaitForChange) {
   size_t now = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                        std::chrono::system_clock::now().time_since_epoch())
                                        .count());
-  std::string key = android::base::StringPrintf("debug.libbase.CachedProperty_test_%zu", now);
+  std::string key = android::base::StrCat("debug.libbase.CachedProperty_test_",
+                                          std::to_string(now));
   android::base::CachedProperty cached_property(key);
 
   // If the property doesn't exist yet, Get returns the empty string.
@@ -328,7 +329,8 @@ TEST(properties, CachedBoolProperty) {
   size_t now = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                        std::chrono::system_clock::now().time_since_epoch())
                                        .count());
-  std::string key = android::base::StringPrintf("debug.libbase.CachedBoolProperty_test_%zu", now);
+  std::string key = android::base::StrCat("debug.libbase.CachedBoolProperty_test_",
+                                          std::to_string(now));
   android::base::CachedBoolProperty cached_bool_property(key);
 
   // Not set yet.

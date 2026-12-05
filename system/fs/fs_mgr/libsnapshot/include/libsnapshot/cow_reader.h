@@ -114,12 +114,7 @@ class ICowOpIter {
 
 class CowReader final : public ICowReader {
   public:
-    enum class ReaderFlags {
-        DEFAULT = 0,
-        USERSPACE_MERGE = 1,
-    };
-
-    CowReader(ReaderFlags reader_flag = ReaderFlags::DEFAULT, bool is_merge = false);
+    explicit CowReader(bool is_merge = false);
     ~CowReader() { owned_fd_ = {}; }
 
     // Parse the COW, optionally, up to the given label. If no label is
@@ -158,9 +153,10 @@ class CowReader final : public ICowReader {
     // count of the merge sequence before removing already-merged operations.
     // It may be different than the actual data op count, for example, if there
     // are duplicate ops in the stream.
-    uint64_t get_num_total_data_ops() { return num_total_data_ops_; }
+    uint64_t get_num_total_data_ops() const { return num_total_data_ops_; }
 
-    uint64_t get_num_ordered_ops_to_merge() { return num_ordered_ops_to_merge_; }
+    uint64_t get_num_ordered_ops_to_merge() const { return num_ordered_ops_to_merge_; }
+    uint64_t get_num_ordered_ops() const { return num_ordered_ops_; }
 
     void CloseCowFd() { owned_fd_ = {}; }
 
@@ -199,8 +195,8 @@ class CowReader final : public ICowReader {
     uint64_t merge_op_start_{};
     uint64_t num_total_data_ops_{};
     uint64_t num_ordered_ops_to_merge_{};
+    uint64_t num_ordered_ops_{};
     std::shared_ptr<std::unordered_map<uint64_t, uint64_t>> xor_data_loc_;
-    ReaderFlags reader_flag_;
     bool is_merge_{};
 };
 

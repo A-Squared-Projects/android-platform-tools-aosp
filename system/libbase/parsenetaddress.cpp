@@ -18,7 +18,6 @@
 
 #include <algorithm>
 
-#include "android-base/stringprintf.h"
 #include "android-base/strings.h"
 
 namespace android {
@@ -36,7 +35,7 @@ bool ParseNetAddress(const std::string& address, std::string* host, int* port,
   if (address[0] == '[') {
     // [::1]:123
     if (address.rfind("]:") == std::string::npos) {
-      *error = StringPrintf("bad IPv6 address '%s'", address.c_str());
+      *error = StrCat("bad IPv6 address '", address, "'");
       return false;
     }
     *host = address.substr(1, (address.find("]:") - 1));
@@ -57,22 +56,21 @@ bool ParseNetAddress(const std::string& address, std::string* host, int* port,
   }
 
   if (host->empty()) {
-    *error = StringPrintf("no host in '%s'", address.c_str());
+    *error = StrCat("no host in '", address, "'");
     return false;
   }
 
   if (saw_port) {
     if (sscanf(port_str.c_str(), "%d", port) != 1 || *port <= 0 ||
         *port > 65535) {
-      *error = StringPrintf("bad port number '%s' in '%s'", port_str.c_str(),
-                            address.c_str());
+      *error = StrCat("bad port number '", port_str, "' in '", address, "'");
       return false;
     }
   }
 
   if (canonical_address != nullptr) {
-    *canonical_address =
-        StringPrintf(ipv6 ? "[%s]:%d" : "%s:%d", host->c_str(), *port);
+    *canonical_address = ipv6 ? StrCat("[", *host, "]:", std::to_string(*port))
+                              : StrCat(*host, ":", std::to_string(*port));
   }
 
   return true;

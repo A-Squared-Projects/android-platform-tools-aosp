@@ -84,4 +84,43 @@ TEST(function_ref, CopyAndAssign) {
   EXPECT_EQ(view(10), view2(10));
 }
 
+namespace {
+struct MoveCounter {
+  int copies = 0;
+  int moves = 0;
+  MoveCounter() = default;
+  MoveCounter(const MoveCounter& other) : copies(other.copies + 1), moves(other.moves) {}
+  MoveCounter& operator=(const MoveCounter&) = delete;
+  MoveCounter(MoveCounter&& other) noexcept : copies(other.copies), moves(other.moves + 1) {}
+};
+}  // namespace
+
+TEST(function_ref, OptimalMoves) {
+  // Test Rvalue (should be exactly 1 move)
+  function_ref<void(MoveCounter)> ref_move = [](MoveCounter obj) {
+    EXPECT_EQ(0, obj.copies);
+    EXPECT_EQ(1, obj.moves);
+  };
+  MoveCounter rvalue_obj;
+  ref_move(std::move(rvalue_obj));
+
+  // Test Lvalue (should be 1 copy, 1 move. Should NOT steal the lvalue)
+  function_ref<void(MoveCounter)> ref_copy = [](MoveCounter obj) {
+    EXPECT_EQ(1, obj.copies);
+    EXPECT_EQ(1, obj.moves);
+  };
+  MoveCounter lvalue_obj;
+  ref_copy(lvalue_obj);
+
+  // Test References
+  function_ref<void(MoveCounter&)> ref_lvalue_ref = [](MoveCounter& obj) {
+    EXPECT_EQ(0, obj.copies);
+    EXPECT_EQ(0, obj.moves);
+    obj.moves += 100;
+  };
+  MoveCounter ref_obj;
+  ref_lvalue_ref(ref_obj);
+  EXPECT_EQ(100, ref_obj.moves);
+}
+
 }  // namespace android::base

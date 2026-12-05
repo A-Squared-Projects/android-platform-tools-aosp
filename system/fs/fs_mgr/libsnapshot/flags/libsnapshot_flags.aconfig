@@ -2,15 +2,6 @@ package: "com.android.libsnapshot"
 container: "system"
 
 flag {
-  name: "vabc_with_ublk_support"
-  is_exported: false
-  namespace: "android_kernel"
-  description: "Enable ublk support for Virtual A/B Compression"
-  bug: "362683283"
-  is_fixed_read_only: true
-}
-
-flag {
   name: "snapuserd_read_batching"
   is_exported: false
   namespace: "android_kernel"
@@ -20,18 +11,18 @@ flag {
 }
 
 flag {
-  name: "merge_worker_normal_priority"
-  is_exported: false
-  namespace: "android_kernel"
-  description: "Merge worker normal priority"
-  bug: "399902322"
-  is_fixed_read_only: true
-}
-
-flag {
   name: "memory_efficient_data_structures"
   is_exported: false
   namespace: "android_kernel"
   description: "Use more memmory efficient data structures/algorithms, such as ExtentMap, bitset, inline sorting, etc"
   bug: "475862875"
+}
+
+flag {
+  name: "snapuserd_memory_efficient_containers"
+  is_exported: false
+  namespace: "android_kernel"
+  description: "Use more memory efficient containers in snapuserd, such as flat_map"
+  bug: "475862875"
+  is_fixed_read_only: true
 }

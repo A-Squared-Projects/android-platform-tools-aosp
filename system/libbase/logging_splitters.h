@@ -21,6 +21,7 @@
 
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #define LOGGER_ENTRY_MAX_PAYLOAD 4068  // This constant is not in the NDK.
 
@@ -76,7 +77,7 @@ static void SplitByLogdChunks(LogId log_id, LogSeverity severity, const char* ta
 
   std::string file_header;
   if (add_file) {
-    file_header = StringPrintf("%s:%u] ", file, line);
+    file_header = StrCat(file, ":", std::to_string(line), "] ");
   }
   int file_header_size = file_header.size();
 

@@ -84,14 +84,6 @@ bool KernelSupportsCompressedSnapshots() {
     return dm.GetTargetByName("user", nullptr);
 }
 
-bool CanUseUserspaceSnapshots() {
-    if (!KernelSupportsCompressedSnapshots()) {
-        LOG(ERROR) << "Userspace snapshots requested, but no kernel support is available.";
-        return false;
-    }
-    return true;
-}
-
 bool InitializeUringForMerge(struct io_uring* ring, int queue_depth) {
     bool is_taskwrk_supported = KernelSupportsDeferTask();
     struct io_uring_params params = {};
@@ -119,6 +111,13 @@ bool InitializeUringForMerge(struct io_uring* ring, int queue_depth) {
     }
 
     return true;
+}
+
+int AdjustWorkerCountForCpu(int configured_workers, long num_cpus) {
+    if (num_cpus <= 0) {
+        return 1;
+    }
+    return std::min(static_cast<long>(configured_workers), num_cpus);
 }
 
 }  // namespace snapshot

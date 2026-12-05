@@ -61,14 +61,25 @@ bool ConstructVerityTable(const FsAvbHashtreeDescriptor& hashtree_desc,
         return false;
     }
 
+    if (hashtree_desc.data_block_size == 0 || hashtree_desc.hash_block_size == 0) {
+        LERROR << "Invalid data_block_size or hash_block_size";
+        return false;
+    }
+
     std::ostringstream hash_algorithm;
     hash_algorithm << hashtree_desc.hash_algorithm;
+    std::string hash_algorithm_str = hash_algorithm.str();
+    if (hash_algorithm_str != "sha1" && hash_algorithm_str != "sha256" &&
+        hash_algorithm_str != "sha512" && hash_algorithm_str != "blake2b-256") {
+        LERROR << "Unsupported hash algorithm: " << hash_algorithm_str;
+        return false;
+    }
 
     android::dm::DmTargetVerity target(
             0, hashtree_desc.image_size / 512, hashtree_desc.dm_verity_version, blk_device,
             blk_device, hashtree_desc.data_block_size, hashtree_desc.hash_block_size,
             hashtree_desc.image_size / hashtree_desc.data_block_size,
-            hashtree_desc.tree_offset / hashtree_desc.hash_block_size, hash_algorithm.str(),
+            hashtree_desc.tree_offset / hashtree_desc.hash_block_size, hash_algorithm_str,
             hashtree_desc.root_digest, hashtree_desc.salt);
     if (hashtree_desc.fec_size > 0) {
         target.UseFec(blk_device, hashtree_desc.fec_num_roots,
@@ -98,6 +109,8 @@ bool ConstructVerityTable(const FsAvbHashtreeDescriptor& hashtree_desc,
 
 bool HashtreeDmVeritySetup(FstabEntry* fstab_entry, const FsAvbHashtreeDescriptor& hashtree_desc,
                            bool wait_for_verity_dev) {
+    using namespace std::chrono_literals;
+
     android::dm::DmTable table;
     if (!ConstructVerityTable(hashtree_desc, fstab_entry->blk_device, &table) || !table.valid()) {
         LERROR << "Failed to construct verity table.";
@@ -489,6 +502,8 @@ std::unique_ptr<VBMetaData> LoadAndVerifyVbmetaByPath(
         const std::string& expected_public_key_blob, bool allow_verification_error,
         bool rollback_protection, bool is_chained_vbmeta, std::string* out_public_key_data,
         bool* out_verification_disabled, VBMetaVerifyResult* out_verify_result) {
+    using namespace std::chrono_literals;
+
     if (out_verify_result) {
         *out_verify_result = VBMetaVerifyResult::kError;
     }
