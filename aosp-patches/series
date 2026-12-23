@@ -1,5 +1,4 @@
 stdatomic.patch
-move-log-file-to-proper-dir.patch
 Added-missing-headers.patch
 libusb-header-path.patch
 stub-out-fastdeploy.patch
@@ -7,7 +6,6 @@ Drop-gki-dependency-from-mkbootimg.patch
 adbd-usb-drop-property-monitor.patch
 0003-gcc-nullability-and-thread-annotation-compat.patch
 0004-fastboot-super_flash_helper-include-climits.patch
-0005-adb-host-usb-compat.patch
 0007-libcutils-guard-Android-private-header-with-addition.patch
 0008-adb-GCC-compatibility-fixes-for-usb_linux-and-sysdep.patch
 0009-libbase-include-stdint.h-in-hex.cpp.patch
